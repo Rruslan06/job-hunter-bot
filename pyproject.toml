@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "AI-powered Python vacancy monitor for hh.ru and Habr Career"
 authors = ["Ruslan Dudarov"]
 readme = "README.md"
-packages = [{include = "app"}]
+package-mode = false
 
 
 [tool.poetry.dependencies]
