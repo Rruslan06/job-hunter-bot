@@ -12,3 +12,5 @@ venv/
 
 .vscode/
 .idea/
+
+auth_state.json

@@ -3,6 +3,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     bot_token: str
     admin_chat_id: int
+    data_dir: str = "."
 
     gigachat_credentials: str
     gigachat_scope: str = "GIGACHAT_API_PERS"

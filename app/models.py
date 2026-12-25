@@ -3,8 +3,8 @@ from dataclasses import dataclass
 
 @dataclass
 class Vacancy:
-    external_id: str      # Например: "habr_12345" или "hh_987654"
-    source: str           # "habr" | "hh"
+    external_id: str
+    source: str
     title: str
     company: str
     salary: str
@@ -14,7 +14,22 @@ class Vacancy:
 
 @dataclass
 class AnalysisResult:
-    score: int            # Оценка совпадения 1..10
-    is_relevant: bool     # Стоит ли откликаться
-    reason: str           # Кратко: что совпало / чего не хватает
-    cover_letter: str     # Готовое сопроводительное письмо
+    score: int
+    is_relevant: bool
+    reason: str
+    cover_letter: str
+
+
+@dataclass
+class StoredVacancy:
+    external_id: str
+    source: str
+    title: str
+    company: str
+    salary: str
+    url: str
+    description: str
+    score: int
+    reason: str
+    cover_letter: str
+    status: str  # "new" | "applied" | "skipped" | "rejected"

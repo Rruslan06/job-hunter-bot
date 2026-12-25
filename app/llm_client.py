@@ -1,12 +1,16 @@
 import json
+import logging
 import re
 
 from gigachat import GigaChat
 from gigachat.models import Chat, Messages, MessagesRole
 
 from app.config import settings
-from app.models import AnalysisResult, Vacancy
+from app.models import AnalysisResult, StoredVacancy, Vacancy
 
+import asyncio
+
+logger = logging.getLogger(__name__)
 
 CANDIDATE_PROFILE = """
 Имя: Руслан, 22 года. Студент 1 курса магистратуры ТвГУ («Системный анализ»).
@@ -26,14 +30,16 @@ Telegram: @rusik_jun
 """
 
 SYSTEM_PROMPT = f"""
-Ты — карьерный IT-ассистент разработчика. Твоя задача — оценить, подходит ли вакансия кандидату, и написать короткое живое сопроводительное письмо.
+Ты — карьерный IT-ассистент разработчика. Оцени, подходит ли вакансия кандидату, и напиши короткое живое сопроводительное письмо.
 
 Профиль кандидата:
 {CANDIDATE_PROFILE}
 
-Правила оценки:
-- Ставь низкую оценку (1–4) и is_relevant=false, если требуется: Senior/Lead, опыт строго 3–5+ лет, другой основной язык (Java, C#, Go, PHP, 1С, Ruby, C++), или чистый DevOps/QA без разработки на Python.
-- Ставь 7–10 и is_relevant=true, если это Junior / Junior+ / Middle- Python (Django, DRF, FastAPI, боты, автоматизация, парсинг, SQL, Docker).
+Правила оценки (используй всю шкалу честно, не ставь всем 8!):
+- 9–10 баллов (is_relevant=true): Junior / Junior+ Python Backend (Django, DRF, FastAPI), удалёнка или Москва/Тверь. Почти полное совпадение по стеку.
+- 7–8 баллов (is_relevant=true): Python-разработка со смежным стеком (боты, парсинг, автоматизация, Data Engineering, Fullstack) ИЛИ Middle- без жёсткого требования 3+ лет опыта.
+- 5–6 баллов (is_relevant=true, если 6): Есть Python, но просят 2–3+ года опыта, либо много незнакомых технологий (Go, Airflow, Spark, Vue/React).
+- 1–4 балла (is_relevant=false): Senior/Lead, строго 3–6+ лет, либо основной язык другой (Java, C#, PHP, 1С, Go, C++), либо не-разработка.
 
 Отвечай СТРОГО валидным JSON без лишнего текста вокруг:
 {{
@@ -53,6 +59,7 @@ class GigaChatAnalyzer:
             model=settings.gigachat_model,
             verify_ssl_certs=settings.gigachat_verify_ssl,
         )
+        self._lock = asyncio.Lock()
 
     @staticmethod
     def _clean_json(raw_text: str) -> str:
@@ -61,14 +68,29 @@ class GigaChatAnalyzer:
         cleaned = re.sub(r"\s*```$", "", cleaned)
         return cleaned.strip()
 
+    async def _chat_with_retry(self, payload: Chat, retries: int = 3) -> str:
+        async with self._lock:
+            for attempt in range(retries):
+                try:
+                    response = await self._client.achat(payload)
+                    return response.choices[0].message.content
+                except Exception as e:
+                    if "429" in str(e) and attempt < retries - 1:
+                        wait_sec = 2 * (attempt + 1)
+                        logger.warning("GigaChat 429 (1 поток), жду %d сек...", wait_sec)
+                        await asyncio.sleep(wait_sec)
+                        continue
+                    raise
+        raise RuntimeError("Не удалось получить ответ от GigaChat")
+
     async def analyze_vacancy(self, vacancy: Vacancy) -> AnalysisResult:
+        logger.info("Запрос в LLM (%s) для: %s", settings.gigachat_model, vacancy.title)
         user_prompt = (
             f"Вакансия: {vacancy.title}\n"
             f"Компания: {vacancy.company}\n"
             f"Зарплата: {vacancy.salary}\n"
             f"Описание:\n{vacancy.description[:3500]}"
         )
-
         payload = Chat(
             messages=[
                 Messages(role=MessagesRole.SYSTEM, content=SYSTEM_PROMPT),
@@ -76,14 +98,27 @@ class GigaChatAnalyzer:
             ],
             temperature=0.2,
         )
-
-        response = await self._client.achat(payload)
-        raw_content = response.choices[0].message.content
+        raw_content = await self._chat_with_retry(payload)
         data = json.loads(self._clean_json(raw_content))
-
         return AnalysisResult(
             score=int(data.get("score", 0)),
             is_relevant=bool(data.get("is_relevant", False)),
             reason=str(data.get("reason", "")),
             cover_letter=str(data.get("cover_letter", "")),
         )
+
+    async def regenerate_cover_letter(self, vacancy: StoredVacancy) -> str:
+        logger.info("Перегенерация письма в LLM (%s) для: %s", settings.gigachat_model, vacancy.title)
+        prompt = (
+            f"Профиль кандидата:\n{CANDIDATE_PROFILE}\n\n"
+            f"Вакансия: {vacancy.title} ({vacancy.company})\n"
+            f"Описание:\n{vacancy.description[:3000]}\n\n"
+            "Напиши ДРУГОЙ вариант живого, уверенного и нешаблонного сопроводительного письма (4–6 строк) "
+            "от первого лица. Обязательно укажи ссылку https://github.com/Rruslan06/snp-photocontest и @rusik_jun. "
+            "Верни ТОЛЬКО текст самого письма без кавычек и лишних комментариев."
+        )
+        payload = Chat(
+            messages=[Messages(role=MessagesRole.USER, content=prompt)],
+            temperature=0.65,
+        )
+        return (await self._chat_with_retry(payload)).strip()
